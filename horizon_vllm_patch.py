@@ -37,8 +37,6 @@ def scale_query_after_rope(
         return scaled.reshape(orig_shape)
 
     pos_flat = positions.reshape(-1)
-    if int(pos_flat.max().item()) + 1 <= l0:
-        return query
     orig_shape = query.shape
     q_3d = query.reshape(pos_flat.shape[0], -1, head_size)
     scaled = apply_horizon_torch(
@@ -65,13 +63,26 @@ def patch_rope_class(
         orig_forward = rope_cls.forward
         rope_cls._horizon_orig_forward = orig_forward
 
-    def wrapped_forward(self: Any, positions: Any, query: Any, key: Any, *args: Any, **kwargs: Any) -> Any:
-        q_out, k_out = orig_forward(self, positions, query, key, *args, **kwargs)
+    def wrapped_forward(self: Any, *args: Any, **kwargs: Any) -> Any:
+        positions = args[0] if args else kwargs.get("positions")
+        result = orig_forward(self, *args, **kwargs)
         head_size = int(getattr(self, "head_size", global_head_dim))
-        if head_size != global_head_dim:
-            return q_out, k_out
-        q_scaled = scale_query_after_rope(
-            q_out,
+        if head_size != global_head_dim or positions is None:
+            return result
+        if isinstance(result, tuple):
+            q_out = result[0]
+            q_scaled = scale_query_after_rope(
+                q_out,
+                positions=positions,
+                alpha=alpha,
+                l0=l0,
+                head_size=head_size,
+                scope=scope,
+                partial_rotary_factor=partial_rotary_factor,
+            )
+            return (q_scaled, *result[1:])
+        return scale_query_after_rope(
+            result,
             positions=positions,
             alpha=alpha,
             l0=l0,
@@ -79,7 +90,6 @@ def patch_rope_class(
             scope=scope,
             partial_rotary_factor=partial_rotary_factor,
         )
-        return q_scaled, k_out
 
     rope_cls.forward = wrapped_forward
     rope_cls._horizon_config = {

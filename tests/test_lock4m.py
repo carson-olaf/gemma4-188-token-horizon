@@ -259,8 +259,13 @@ def test_vllm_rope_patch_hook_and_colab_notebook_integrity() -> None:
         def __init__(self, head_size: int) -> None:
             self.head_size = head_size
 
-        def forward(self, positions: np.ndarray, query: np.ndarray, key: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-            return query.copy(), key.copy()
+        def forward(
+            self,
+            positions: np.ndarray,
+            query: np.ndarray,
+            key: np.ndarray | None = None,
+        ) -> tuple[np.ndarray, np.ndarray | None]:
+            return query.copy(), (None if key is None else key.copy())
 
     patch_rope_class(FakeGemma4RoPE, alpha=0.2, l0=32, scope="all_dims", global_head_dim=512)
     global_rope = FakeGemma4RoPE(head_size=512)
@@ -279,6 +284,14 @@ def test_vllm_rope_patch_hook_and_colab_notebook_integrity() -> None:
     q_past_out, k_past_out = global_rope.forward(pos_past, q_glob, k_glob)
     assert float(np.max(np.abs(q_past_out - q_glob))) > 1e-4
     assert float(np.max(np.abs(k_past_out - k_glob))) == 0.0
+
+    q_kw_out, k_kw_out = global_rope.forward(positions=pos_past, query=q_glob, key=None)
+    assert float(np.max(np.abs(q_kw_out - q_past_out))) == 0.0
+    assert k_kw_out is None
+
+    q_pos2_out, k_pos2_out = global_rope.forward(pos_past, q_glob)
+    assert float(np.max(np.abs(q_pos2_out - q_past_out))) == 0.0
+    assert k_pos2_out is None
 
     q_slide = rng.standard_normal((16, 4 * 256)).astype(np.float32)
     k_slide = rng.standard_normal((16, 2 * 256)).astype(np.float32)

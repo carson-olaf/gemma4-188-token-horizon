@@ -632,20 +632,21 @@ def apply_horizon_torch(
 ) -> Any:
     import torch
 
+    if alpha <= 0.0:
+        return q
     pos = positions.to(dtype=torch.float32)
     ratio = (pos + 1.0) / float(l0)
     active = ratio > 1.0
-    if not bool(active.any().item()):
-        return q
     scale = torch.where(active, 1.0 + alpha * torch.log(torch.clamp(ratio, min=1.0)), torch.ones_like(ratio))
     while scale.ndim < q.ndim:
         scale = scale.unsqueeze(-1)
+    active_mask = active.view(scale.shape)
     if scope == "all_dims":
-        return torch.where(active.view(scale.shape), (q.float() * scale).to(q.dtype), q)
+        return torch.where(active_mask, (q.float() * scale).to(q.dtype), q)
     if scope == "nope_only":
         head_dim = q.shape[-1]
         mask_np = neox_nope_dim_mask(head_dim=head_dim, partial_rotary_factor=partial_rotary_factor)
         mask = torch.as_tensor(mask_np, device=q.device, dtype=torch.bool)
         dim_scale = torch.where(mask, scale, torch.ones_like(scale))
-        return torch.where(active.view(scale.shape), (q.float() * dim_scale).to(q.dtype), q)
+        return torch.where(active_mask, (q.float() * dim_scale).to(q.dtype), q)
     raise ValueError(f"Unsupported HORIZON scope: {scope}")
