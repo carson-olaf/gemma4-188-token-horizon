@@ -1,0 +1,85 @@
+{
+  "schema": "quadrillion.qualia_graph/v1",
+  "name": "breakthrough-e-horizon-188-gemma4-26b-a4b",
+  "prereg_sha256": "bb6b8917e3eb9fe075d83865e0bb21f630b7001d2cc531e6d82ac53f403b6403",
+  "recommended_sku": "1x B200 192GB (fallback: 1x H200 SXM 141GB)",
+  "max_gpu_hours": 14.0,
+  "nodes": [
+    {
+      "id": "G0_preflight",
+      "gpu": false,
+      "cmd": "python3 run_quadrillion_llm.py preflight --out artifacts/g0_preflight.json"
+    },
+    {
+      "id": "gen_cal",
+      "gpu": false,
+      "depends_on": [
+        "G0_preflight"
+      ],
+      "cmd": "python3 run_quadrillion_llm.py gen-fixtures --prereg prereg.json --split cal --corpus pg19 --write-text --out-dir artifacts/fixtures --lengths 131072 1048576"
+    },
+    {
+      "id": "gen_test",
+      "gpu": false,
+      "depends_on": [
+        "G0_preflight"
+      ],
+      "cmd": "python3 run_quadrillion_llm.py gen-fixtures --prereg prereg.json --split test --corpus pg19 --write-text --out-dir artifacts/fixtures"
+    },
+    {
+      "id": "K1_K2_K3_calibrate",
+      "gpu": true,
+      "budget_h": 1.7,
+      "depends_on": [
+        "gen_cal"
+      ],
+      "cmd": "python3 run_quadrillion_llm.py calibrate --prereg prereg.json --cal-manifest artifacts/fixtures/fixtures_cal_1048576.json --engine vllm --out artifacts/alpha.json"
+    },
+    {
+      "id": "eval_128k_1m",
+      "gpu": true,
+      "budget_h": 1.0,
+      "depends_on": [
+        "K1_K2_K3_calibrate",
+        "gen_test"
+      ],
+      "cmd": "python3 run_quadrillion_llm.py eval --prereg prereg.json --manifest artifacts/fixtures/fixtures_test_1048576.json --cond T --alpha-lock artifacts/alpha.json --engine vllm --write-identity artifacts/identity.npz --out artifacts/runs/T_1m.jsonl"
+    },
+    {
+      "id": "eval_2m_pair",
+      "gpu": true,
+      "budget_h": 1.8,
+      "depends_on": [
+        "eval_128k_1m"
+      ],
+      "cmd": "python3 run_quadrillion_llm.py eval --prereg prereg.json --manifest artifacts/fixtures/fixtures_test_2097152.json --cond T --alpha-lock artifacts/alpha.json --engine vllm --out artifacts/runs/T_2m.jsonl"
+    },
+    {
+      "id": "eval_4m_lmax",
+      "gpu": true,
+      "budget_h": 1.6,
+      "depends_on": [
+        "eval_2m_pair"
+      ],
+      "cmd": "python3 run_quadrillion_llm.py eval --prereg prereg.json --manifest artifacts/fixtures/fixtures_test_3932160.json --cond T --alpha-lock artifacts/alpha.json --engine vllm --out artifacts/runs/T_4m.jsonl"
+    },
+    {
+      "id": "subq_comparator",
+      "gpu": false,
+      "budget_usd": 7.8,
+      "depends_on": [
+        "eval_4m_lmax"
+      ],
+      "cmd": "python3 run_quadrillion_llm.py subq --prereg prereg.json --manifests artifacts/fixtures/fixtures_test_131072.json artifacts/fixtures/fixtures_test_1048576.json artifacts/fixtures/fixtures_test_3932160.json --engine live --execute-subq --max-usd 12.0 --out artifacts/runs/subq.jsonl"
+    },
+    {
+      "id": "verify_final",
+      "gpu": false,
+      "depends_on": [
+        "eval_4m_lmax",
+        "subq_comparator"
+      ],
+      "cmd": "python3 verify_llm_bet.py audit --prereg prereg.json --fixtures artifacts/fixtures/fixtures_test_*.json --runs artifacts/runs --identity artifacts/identity.npz --alpha-lock artifacts/alpha.json --out artifacts/report.json"
+    }
+  ]
+}

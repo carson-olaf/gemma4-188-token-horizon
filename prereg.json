@@ -1,0 +1,58 @@
+{
+  "schema": "lock4m.prereg/v1",
+  "title": "The 188-Token Horizon: Training-Free 15x Context Extension of Gemma-4-26B-A4B to 4M Tokens",
+  "model": {
+    "model_id": "google/gemma-4-26B-A4B-it",
+    "trained_context_l0": 262144,
+    "global_layer_indices": [5, 11, 17, 23, 29],
+    "global_head_dim": 512,
+    "partial_rotary_factor": 0.25,
+    "global_rope_theta": 1000000.0,
+    "expected_max_wavelength_tokens": 188.25296
+  },
+  "patch": {
+    "name": "HORIZON",
+    "scope": "all_dims",
+    "l0": 262144,
+    "alpha_grid": [0.05, 0.1, 0.15, 0.2, 0.3],
+    "selection_rule": "highest_cal_1m_em_tiebreak_smallest_alpha"
+  },
+  "benchmark": {
+    "name": "LOCK-4M",
+    "seed": "lock4m-2026-12-02-v1",
+    "lengths": {
+      "control": 131072,
+      "ext_1m": 1048576,
+      "ext_2m": 2097152,
+      "lmax": 3932160
+    },
+    "layout": {
+      "131072": {"haystacks": 15, "calls_per_haystack": 1, "questions": 240},
+      "1048576": {"haystacks": 4, "calls_per_haystack": 4, "questions": 256},
+      "2097152": {"haystacks": 2, "calls_per_haystack": 8, "questions": 256},
+      "3932160": {"haystacks": 1, "calls_per_haystack": 15, "questions": 240}
+    },
+    "questions_per_call": 16,
+    "mk_niah_per_call": 12,
+    "vt2_per_call": 4
+  },
+  "thresholds": {
+    "P1_lmax_overall_em": 0.8,
+    "P1_lmax_mk_niah_em": 0.85,
+    "P1_lmax_vt2_em": 0.6,
+    "P2_retention_lmax_over_128k": 0.85,
+    "P3_paired_delta_2m": 0.3,
+    "P3_mcnemar_max_p": 0.001,
+    "P4_max_abs_diff_in_window": 0.0,
+    "K1_control_128k_min_em": 0.85,
+    "K2_native_extrapolation_em": 0.8,
+    "K3_cal_1m_min_em": 0.75,
+    "K3_cal_1m_min_delta": 0.25,
+    "S1_subq_margin": -0.05
+  },
+  "budgets": {
+    "max_quadrillion_gpu_hours": 14.0,
+    "max_subq_usd": 12.0,
+    "expected_subq_usd": 7.8
+  }
+}
