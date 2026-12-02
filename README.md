@@ -32,6 +32,10 @@ $$s(p) = \begin{cases} 1 & p + 1 \le L_0 \\ 1 + \alpha \ln\!\left(\frac{p + 1}{L
 - **Bit-identical (`max |Δ| == 0.0`)** everywhere inside the trained 256K window.
 - `α ∈ {0.05, 0.10, 0.15, 0.20, 0.30}` is frozen strictly on the held-out calibration split (`PG-19 validation` at `1M`) before evaluating the locked test split (`PG-19 test`).
 
+### Prior-Art Attribution
+
+Logarithmic attention-logit temperature scaling itself is established prior art—including **Llama 4 `iRoPE`** inference-time attention temperature scaling, **SSMax** (scalable softmax), **YaRN** attention temperature scaling, NoPE temperature scaling (`arXiv:2404.12224`), and scale-invariant attention (`arXiv:2505.17083`). The contribution here is specifically the **188.25-token `p-RoPE` + `75%` NoPE + `10–20 KB/tok` 5-layer global KV architectural audit of Gemma 4**, the bit-exact in-window `vLLM` `Gemma4RotaryEmbedding` runtime proof, and the pre-registered `LOCK-4M` head-to-head against a commercial 4M-native model.
+
 ---
 
 ## Locked Benchmark (`LOCK-4M`) & Pre-Registered Verdicts

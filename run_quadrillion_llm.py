@@ -168,10 +168,35 @@ def _build_vllm_engine(model_id: str, max_model_len: int, alpha: float, l0: int,
         model=model_id,
         dtype="bfloat16",
         max_model_len=max_model_len,
+        max_num_seqs=1,
         enable_prefix_caching=True,
         enable_chunked_prefill=True,
+        enforce_eager=True,
         hf_overrides={"text_config": {"max_position_embeddings": max_model_len}},
     )
+
+
+def _format_gemma4_prompt(raw_prompt: str, tokenizer: Any | None) -> str:
+    if tokenizer is None:
+        return raw_prompt
+    messages = [{"role": "user", "content": raw_prompt}]
+    try:
+        return str(
+            tokenizer.apply_chat_template(
+                messages,
+                tokenize=False,
+                add_generation_prompt=True,
+                enable_thinking=False,
+            )
+        )
+    except TypeError:
+        return str(
+            tokenizer.apply_chat_template(
+                messages,
+                tokenize=False,
+                add_generation_prompt=True,
+            )
+        )
 
 
 def cmd_preflight(args: argparse.Namespace) -> int:
@@ -184,24 +209,39 @@ def cmd_preflight(args: argparse.Namespace) -> int:
     return 0 if report["pass"] else 1
 
 
-def _load_pg19_provider(split: str) -> Any:
+def _load_pg19_provider(split: str, model_id: str | None = None) -> Any:
     from datasets import load_dataset
 
     hf_split = "validation" if split == "cal" else "test"
     ds = load_dataset("deepmind/pg19", split=hf_split, streaming=True)
     cached_words: list[str] = []
+    toks_per_word = 1.45
+    if model_id:
+        try:
+            from transformers import AutoTokenizer
+
+            tok = AutoTokenizer.from_pretrained(model_id)
+            for row in ds:
+                cached_words.extend(str(row["text"]).split())
+                if len(cached_words) >= 8192:
+                    break
+            probe = " ".join(cached_words[:4096])
+            toks_per_word = max(1.0, len(tok.encode(probe, add_special_tokens=False)) / 4096.0)
+        except Exception:
+            toks_per_word = 1.45
 
     def provider(target_tokens: int, seed: str) -> list[str]:
         nonlocal cached_words
-        if len(cached_words) < target_tokens:
+        word_budget = max(256, int((target_tokens - 1024) / toks_per_word))
+        if len(cached_words) < word_budget:
             for row in ds:
                 cached_words.extend(str(row["text"]).split())
-                if len(cached_words) >= target_tokens * 2:
+                if len(cached_words) >= word_budget * 2:
                     break
         rng = CounterRng(f"pg19:{seed}")
-        max_offset = max(0, len(cached_words) - target_tokens)
+        max_offset = max(0, len(cached_words) - word_budget)
         offset = rng.randint(0, max_offset) if max_offset > 0 else 0
-        return cached_words[offset : offset + target_tokens]
+        return cached_words[offset : offset + word_budget]
 
     return provider
 
@@ -210,7 +250,7 @@ def cmd_gen_fixtures(args: argparse.Namespace) -> int:
     prereg, _ = _load_prereg(args.prereg)
     out_dir: Path = args.out_dir
     out_dir.mkdir(parents=True, exist_ok=True)
-    provider = _load_pg19_provider(args.split) if args.corpus == "pg19" else None
+    provider = _load_pg19_provider(args.split, model_id=str(prereg["model"]["model_id"])) if args.corpus == "pg19" else None
 
     if args.mini:
         layout = {
@@ -271,15 +311,25 @@ def cmd_calibrate(args: argparse.Namespace) -> int:
     grid_rows: list[dict[str, Any]] = []
     haystack_dir = args.cal_manifest.parent / "haystacks"
 
-    def run_cal_pass(cond: str, alpha: float) -> tuple[int, int]:
-        llm = None
-        sampling_params = None
-        if args.engine == "vllm":
-            from vllm import SamplingParams
+    llm = None
+    sampling_params = None
+    tokenizer = None
+    if args.engine == "vllm":
+        from transformers import AutoTokenizer
+        from vllm import SamplingParams
 
-            max_len = int(manifest["length"]) + 16_384
-            llm = _build_vllm_engine(model_id=model_id, max_model_len=max_len, alpha=alpha, l0=l0, scope=scope)
-            sampling_params = SamplingParams(temperature=0.0, max_tokens=256)
+        max_len = int(manifest["length"]) + 16_384
+        tokenizer = AutoTokenizer.from_pretrained(model_id)
+        llm = _build_vllm_engine(model_id=model_id, max_model_len=max_len, alpha=0.0, l0=l0, scope=scope)
+        sampling_params = SamplingParams(temperature=0.0, max_tokens=256)
+
+    def run_cal_pass(cond: str, alpha: float) -> tuple[int, int]:
+        if args.engine == "vllm":
+            patch_status = install_vllm_horizon_patch(alpha=alpha, l0=l0, scope=scope)
+            if alpha > 0.0 and not patch_status["installed"]:
+                raise RuntimeError("Failed to update HORIZON patch on Gemma4RotaryEmbedding.")
+            if hasattr(llm, "reset_prefix_cache"):
+                llm.reset_prefix_cache()
         correct = 0
         total = 0
         for call in manifest["calls"]:
@@ -287,7 +337,8 @@ def cmd_calibrate(args: argparse.Namespace) -> int:
                 out_txt = _mock_generate_call(call, cond=cond, alpha=alpha, l0=l0, seed=prereg["benchmark"]["seed"])
             else:
                 h_file = haystack_dir / f"{call['haystack_id']}.txt"
-                full_prompt = h_file.read_text(encoding="utf-8") + call["question_suffix"]
+                raw_prompt = h_file.read_text(encoding="utf-8") + call["question_suffix"]
+                full_prompt = _format_gemma4_prompt(raw_prompt, tokenizer)
                 out_txt = llm.generate([full_prompt], sampling_params)[0].outputs[0].text
             c, t = _score_call_output(call, out_txt)
             correct += c
@@ -343,10 +394,13 @@ def cmd_eval(args: argparse.Namespace) -> int:
 
     llm = None
     sampling_params = None
+    tokenizer = None
     if args.engine == "vllm":
+        from transformers import AutoTokenizer
         from vllm import SamplingParams
 
         max_len = int(manifest["length"]) + 16_384
+        tokenizer = AutoTokenizer.from_pretrained(model_id)
         llm = _build_vllm_engine(model_id=model_id, max_model_len=max_len, alpha=alpha, l0=l0, scope=scope)
         sampling_params = SamplingParams(temperature=0.0, max_tokens=256)
 
@@ -371,7 +425,8 @@ def cmd_eval(args: argparse.Namespace) -> int:
                 )
             elif args.engine == "vllm":
                 h_file = haystack_dir / f"{call['haystack_id']}.txt"
-                full_prompt = h_file.read_text(encoding="utf-8") + call["question_suffix"]
+                raw_prompt = h_file.read_text(encoding="utf-8") + call["question_suffix"]
+                full_prompt = _format_gemma4_prompt(raw_prompt, tokenizer)
                 gen_out = llm.generate([full_prompt], sampling_params)
                 output_text = gen_out[0].outputs[0].text
             else:
@@ -399,7 +454,7 @@ def cmd_eval(args: argparse.Namespace) -> int:
         q_in = rng.standard_normal((32, 4, 64)).astype(np.float32)
         q_past = rng.standard_normal((32, 4, 64)).astype(np.float32)
         pos_in = np.arange(0, 32, dtype=np.int64)
-        pos_past = np.arange(l0, l0 + 32, dtype=np.int64)
+        pos_past = np.arange(2 * l0 - 32, 2 * l0, dtype=np.int64)
         q_in_patched = apply_horizon_np(q_in, pos_in, alpha=alpha, l0=l0, scope=scope)
         q_past_patched = apply_horizon_np(q_past, pos_past, alpha=alpha, l0=l0, scope=scope)
         args.write_identity.parent.mkdir(parents=True, exist_ok=True)
